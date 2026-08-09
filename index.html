@@ -1,0 +1,836 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Alto recorder — transposition finder</title>
+<style>
+  :root {
+    --ground:   #E4E8DE;
+    --panel:    #F1F3EC;
+    --ink:      #191E17;
+    --ink-soft: #59634F;
+    --rule:     #C3CAB8;
+    --bore:     #2F4A38;
+    --wood:     #A9713C;
+    --hot:      #9E3324;
+    --warm:     #B67A1E;
+    --cool:     #3F6B4E;
+
+    --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+    --serif: "Iowan Old Style", "Palatino Linotype", Palatino, Georgia, serif;
+  }
+
+  * { box-sizing: border-box; }
+
+  body {
+    margin: 0;
+    background: var(--ground);
+    color: var(--ink);
+    font: 15px/1.55 var(--mono);
+    -webkit-font-smoothing: antialiased;
+  }
+
+  .wrap { max-width: 1180px; margin: 0 auto; padding: 32px 22px 80px; }
+
+  header { border-bottom: 2px solid var(--ink); padding-bottom: 14px; margin-bottom: 26px; }
+  h1 {
+    font: 600 34px/1.05 var(--serif);
+    letter-spacing: -0.02em;
+    margin: 0 0 6px;
+  }
+  header p { margin: 0; color: var(--ink-soft); font-size: 13px; max-width: 62ch; }
+
+  .cols { display: grid; grid-template-columns: minmax(0,340px) minmax(0,1fr); gap: 30px; align-items: start; }
+  @media (max-width: 820px) { .cols { grid-template-columns: 1fr; } }
+
+  h2 {
+    font: 600 11px/1 var(--mono);
+    letter-spacing: 0.14em;
+    text-transform: uppercase;
+    color: var(--ink-soft);
+    margin: 0 0 9px;
+  }
+  section + section { margin-top: 26px; }
+
+  textarea, select {
+    width: 100%;
+    font: 14px/1.6 var(--mono);
+    color: var(--ink);
+    background: var(--panel);
+    border: 1px solid var(--rule);
+    border-radius: 2px;
+    padding: 10px 11px;
+    resize: vertical;
+  }
+  textarea:focus-visible, select:focus-visible, summary:focus-visible, tr:focus-visible {
+    outline: 2px solid var(--bore);
+    outline-offset: 1px;
+  }
+  #melody { min-height: 76px; }
+  #chart  { min-height: 380px; font-size: 12.5px; line-height: 1.5; white-space: pre; }
+
+  .controls { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 12px; }
+  .controls.one { grid-template-columns: 1fr; }
+  .hint { font-size: 12px; color: var(--ink-soft); margin: 8px 0 0; }
+  label { display: block; font-size: 11px; letter-spacing: 0.08em; text-transform: uppercase; color: var(--ink-soft); margin-bottom: 4px; }
+
+  .facts { border-top: 1px solid var(--rule); margin-top: 14px; padding-top: 10px; font-size: 13px; }
+  .facts div { display: flex; justify-content: space-between; gap: 12px; padding: 2px 0; }
+  .facts span:first-child { color: var(--ink-soft); }
+
+  details { margin-top: 26px; border-top: 1px solid var(--rule); padding-top: 12px; }
+  summary { cursor: pointer; font: 600 11px/1 var(--mono); letter-spacing: 0.14em; text-transform: uppercase; color: var(--ink-soft); }
+  details .hint { font-size: 12px; color: var(--ink-soft); margin: 10px 0; }
+
+  table { width: 100%; border-collapse: collapse; font-size: 13.5px; }
+  th {
+    text-align: left; font-weight: 600; font-size: 10.5px; letter-spacing: 0.12em;
+    text-transform: uppercase; color: var(--ink-soft);
+    border-bottom: 1px solid var(--ink); padding: 0 8px 6px 0;
+  }
+  th.num, td.num { text-align: right; }
+  td { padding: 7px 8px 7px 0; border-bottom: 1px solid var(--rule); }
+  tbody tr { cursor: pointer; }
+  tbody tr:hover { background: var(--panel); }
+  tbody tr[aria-selected="true"] { background: var(--bore); color: var(--panel); }
+  tbody tr[aria-selected="true"] .tag { color: #C9D6C6; }
+  .tag { color: var(--ink-soft); font-size: 12px; }
+
+  .result-key { font: 600 21px/1.2 var(--serif); margin: 22px 0 2px; }
+  .staff {
+    background: var(--panel); border: 1px solid var(--rule); border-left: 3px solid var(--bore);
+    padding: 12px 13px; margin: 10px 0 0; font-size: 15px; overflow-x: auto; white-space: pre;
+  }
+
+  /* one row per note: thumb | left hand | right hand, as the hands sit */
+  .notes { margin-top: 10px; }
+  .barmark {
+    font-size: 10px; letter-spacing: 0.13em; text-transform: uppercase;
+    color: var(--ink-soft); border-top: 1px solid var(--rule);
+    padding-top: 7px; margin-top: 10px;
+  }
+  .barmark:first-child { border-top: none; margin-top: 0; }
+  .nrow { display: flex; align-items: center; gap: 12px; padding: 2px 4px; border-radius: 2px; }
+  .nrow:hover { background: var(--panel); }
+  .nrow .nm { flex: 0 0 44px; font-size: 13px; }
+  .nrow .ct { flex: 0 0 32px; text-align: right; font-size: 12px; }
+  .nrow .why {
+    font-size: 11.5px; color: var(--ink-soft);
+    flex: 1 1 auto; min-width: 0;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .gap { height: 22px; }
+  .linebreak { border-top: 1.5px solid var(--ink-soft); margin: 14px 0 6px; }
+  .legend { display: flex; gap: 12px; font-size: 10.5px; color: var(--ink-soft); margin: 14px 0 0; flex-wrap: wrap; }
+
+  ul.spots { list-style: none; padding: 0; margin: 10px 0 0; font-size: 13px; }
+  ul.spots li { padding: 6px 0; border-bottom: 1px solid var(--rule); display: flex; gap: 10px; }
+  ul.spots b { font-weight: 600; flex: 0 0 auto; }
+  ul.spots em { font-style: normal; color: var(--ink-soft); }
+
+  .fail, .err {
+    border-left: 3px solid var(--hot); background: var(--panel);
+    padding: 12px 13px; font-size: 13.5px; margin-top: 10px;
+  }
+  .err { white-space: pre-wrap; }
+  .note { font-size: 12px; color: var(--ink-soft); margin-top: 10px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<header>
+  <h1>Alto recorder transposition finder</h1>
+  <p>Every transposition that fits F alto, ranked by how awkward the fingering comes out. Baroque fingering, monophonic melodies, ABC-ish notation. The chart at the bottom left is the model — edit it and everything re-ranks.</p>
+</header>
+
+<div class="cols">
+  <div>
+    <section>
+      <h2>Melody</h2>
+      <textarea id="melody" spellcheck="false">K:D
+A|ddff|dA|AAedcB|A A|ddff|dAd|cBcdB|A A|
+ccdcBc|dAd|cccgec|d d|BBBd|dA|Aec|d d|BBBd</textarea>
+      <p class="hint">The address bar keeps whatever you type here and in the chart — bookmark it, or copy the link to pick this up elsewhere.</p>
+      <div class="controls one">
+        <div>
+          <label for="spell">Note names</label>
+          <select id="spell">
+            <option value="key">Use the new key</option>
+            <option value="c" selected>Always read in C</option>
+          </select>
+          <p class="hint" id="spellex"></p>
+        </div>
+      </div>
+      <div class="facts" id="facts"></div>
+    </section>
+
+    <details id="chartbox">
+      <summary>Fingering chart</summary>
+      <p class="hint">midi · name · thumb · holes 1–7 · optional extra cost<br>
+        thumb <b>T</b> closed <b>t</b> pinched <b>-</b> open · holes <b>x</b> closed <b>-</b> open <b>/</b> half<br>
+        List a pitch twice to give it an alternate fingering. Add a number to charge a note for difficulty the hole pattern can't show — breath, stability, tuning.</p>
+      <textarea id="chart" spellcheck="false"></textarea>
+      <div id="charterr"></div>
+    </details>
+  </div>
+
+  <div id="out"></div>
+</div>
+</div>
+
+<script>
+'use strict';
+
+/* ---------------------------------------------------------------- config */
+
+const CONFIG = {
+  lowest: 65, comfortableHighest: 86, absoluteHighest: 91, weakBelow: 67,
+  searchRange: [-12, 13],
+  weights: {
+    fork: 2.0,          // cross fingerings are awkward but perfectly doable
+    halfHole: 7.0,      // half-holing is a different order of difficulty
+    unstable: 4.0,      // left hand not anchoring the instrument
+    pinch: 0.5,
+    lowRegister: 1.5,
+    aboveComfort: 1.2,  // times the SQUARE of semitones above D6, so the top
+                        // of the range prices itself out instead of needing a
+                        // ceiling setting
+    fingerMove: 1.0, halfHoleMove: 2.0, contraryMotion: 1.5
+  },
+  // The thumb is three discrete positions, not a sliding scale, and the moves
+  // between them are not symmetric. Pinching is the only one needing precision;
+  // reaching it from a fully open thumb means locating it with no contact.
+  thumbMoves: { '-T': 1.0, 'Tt': 2.5, '-t': 3.5 },
+  fingerWeight: [1.0, 0.8, 0.8, 1.0, 1.0, 1.0, 1.2, 1.5]
+};
+
+const DEFAULT_CHART = `65  F4   T xxxxxxx
+66  F#4  T xxxxxx/
+67  G4   T xxxxxx-
+68  G#4  T xxxxx/-
+69  A4   T xxxxx--
+70  Bb4  T xxxx-xx
+71  B4   T xxx-xx-
+72  C5   T xxx----
+73  C#5  T xx-xx/-
+74  D5   T xx-----
+75  Eb5  T x-xx---
+76  E5   T x------
+76  E5   T -xx----
+77  F5   T -x-----
+78  F#5  - xx-----
+78  F#5  T -------
+79  G5   - -x-----
+80  G#5  - -xxxxx-
+81  A5   t xxxxx--
+82  Bb5  t xxxx-x-
+83  B5   t xxx-x--
+84  C6   t xxx----
+85  C#6  t xx-x---
+86  D6   t xx-----
+87  Eb6  t xx-xxx-
+88  E6   t xx-xx--
+88  E6   t x---xxx
+89  F6   t x--xx--
+90  F#6  t x-xxx-x
+91  G6   t x-xx-x-`;
+
+/* ------------------------------------------ pitch spelling: line of fifths */
+
+const LETTERS_BY_FIFTH = ['F', 'C', 'G', 'D', 'A', 'E', 'B'];
+const LETTER_SEMITONE = { C: 0, D: 2, E: 4, F: 5, G: 7, A: 9, B: 11 };
+const mod = (n, m) => ((n % m) + m) % m;
+
+const spellFromFifth = (p) => ({
+  letter: LETTERS_BY_FIFTH[mod(p + 1, 7)],
+  alter: Math.floor((p + 1) / 7)
+});
+const pcFromFifth = (p) => mod(7 * p, 12);
+const fifthFromSpelling = (l, a) => LETTERS_BY_FIFTH.indexOf(l) - 1 + 7 * a;
+const accidentalString = (a) => (a === 0 ? '' : a > 0 ? '\u266F'.repeat(a) : '\u266D'.repeat(-a));
+
+function spellInKey(midi, keyFifths, minor = false) {
+  const pc = mod(midi, 12);
+  const raised7 = keyFifths + 8, raised6 = keyFifths + 6;
+  let best = null;
+  for (let p = keyFifths - 12; p <= keyFifths + 12; p++) {
+    if (pcFromFifth(p) !== pc) continue;
+    let d = Math.abs(p - keyFifths);
+    if (minor && p === raised7) d = 0.5;
+    else if (minor && p === raised6) d = 1.5;
+    if (!best || d < best.d || (d === best.d && p > best.p)) best = { p, d };
+  }
+  const { letter, alter } = spellFromFifth(best.p);
+  return { letter, alter, octave: (midi - LETTER_SEMITONE[letter] - alter) / 12 - 1, midi };
+}
+function pitchName(midi, keyFifths, minor = false) {
+  const s = spellInKey(midi, keyFifths, minor);
+  return s.letter + accidentalString(s.alter) + s.octave;
+}
+function parseKey(text) {
+  const m = /^([A-G])(#{1,2}|b{1,2})?\s*(m|min|minor)?$/i.exec(text.trim());
+  if (!m) throw new Error('unrecognised key: "' + text + '"');
+  const alter = !m[2] ? 0 : m[2][0] === '#' ? m[2].length : -m[2].length;
+  const p = fifthFromSpelling(m[1].toUpperCase(), alter);
+  const minor = Boolean(m[3]);
+  return { fifths: minor ? p - 3 : p, minor };
+}
+function keyName(fifths, minor) {
+  const { letter, alter } = spellFromFifth(minor ? fifths + 3 : fifths);
+  return letter + accidentalString(alter) + (minor ? ' minor' : ' major');
+}
+function transposeKey(fifths, t) {
+  const d = mod(7 * t, 12), a = fifths + d, b = fifths + d - 12;
+  return Math.abs(a) <= Math.abs(b) ? a : b;
+}
+function keySignatureMap(fifths) {
+  const map = {};
+  const order = fifths >= 0 ? LETTERS_BY_FIFTH : [...LETTERS_BY_FIFTH].reverse();
+  for (let i = 0; i < Math.abs(fifths); i++) map[order[i]] = Math.sign(fifths);
+  return map;
+}
+
+/* ---------------------------------------------------------------- parsing */
+
+function parseChart(text) {
+  const chart = {};
+  text.trim().split('\n').forEach((line, n) => {
+    if (!line.trim() || line.trim().startsWith('#')) return;
+    const m = /^\s*(\d+)\s+(\S+)\s+([Tt-])\s*([x\-\/]{7})(?:\s+([+-]?[\d.]+))?\s*(?:#.*)?$/.exec(line);
+    if (!m) throw new Error('line ' + (n + 1) + " doesn't parse: " + line.trim());
+    const midi = Number(m[1]);
+    (chart[midi] = chart[midi] || []).push({
+      midi, name: m[2], thumb: m[3], holes: m[4], extra: m[5] ? Number(m[5]) : 0
+    });
+  });
+  if (!Object.keys(chart).length) throw new Error('the chart is empty');
+  return chart;
+}
+
+function parseMelody(source) {
+  let key = { fifths: 0, minor: false };
+  let body = source;
+  const header = /K\s*:\s*([A-G](?:#{1,2}|b{1,2})?\s*(?:m|min|minor)?)/i.exec(source);
+  if (header) {
+    key = parseKey(header[1]);
+    body = source.slice(0, header.index) + source.slice(header.index + header[0].length);
+  }
+  const sig = keySignatureMap(key.fifths);
+  const events = [];
+  let bar = 1, barAcc = {};
+  // Whitespace is kept verbatim so the output can be laid out exactly like the
+  // input, and so the note list can show where the lines and groups fell.
+  let pendingSpace = false, pendingBreak = false;
+
+  for (let i = 0; i < body.length; i++) {
+    const ch = body[i];
+    // Bar tokens can start with a colon (:| ) and end with a bracket (|] ), so
+    // match the whole run rather than scanning outward from the pipe.
+    if (ch === '|' || ch === ':') {
+      const bm = /^[:|]+\]?/.exec(body.slice(i));
+      if (bm && bm[0].indexOf('|') >= 0) {
+        events.push({ type: 'bar', text: bm[0] });
+        i += bm[0].length - 1; bar++; barAcc = {}; continue;
+      }
+    }
+    // An inline field is not music. Skip it rather than reading its letters as
+    // notes — [K:G] would otherwise contribute a G.
+    if (ch === '[') {
+      const fm = /^\[[A-Za-z]:[^\]]*\]/.exec(body.slice(i));
+      if (fm) { i += fm[0].length - 1; continue; }
+    }
+    if (/\s/.test(ch)) {
+      events.push({ type: 'ws', ch });
+      if (ch === '\n') pendingBreak = true; else pendingSpace = true;
+      continue;
+    }
+
+    let alter = null;
+    while ('^_='.includes(body[i])) {
+      if (body[i] === '=') alter = 0;
+      else if (body[i] === '^') alter = (alter === null || alter < 0 ? 0 : alter) + 1;
+      else alter = (alter === null || alter > 0 ? 0 : alter) - 1;
+      i++;
+    }
+    const nc = body[i];
+    if (!nc || !/[A-Ga-g]/.test(nc)) continue;
+
+    const letter = nc.toUpperCase();
+    let octave = nc === letter ? 4 : 5;
+    while (body[i + 1] === "'" || body[i + 1] === ',') octave += body[++i] === "'" ? 1 : -1;
+    while (/[\d/]/.test(body[i + 1] || '')) i++;
+
+    const slot = letter + octave;
+    if (alter !== null) barAcc[slot] = alter;
+    else if (slot in barAcc) alter = barAcc[slot];
+    else alter = sig[letter] || 0;
+
+    events.push({
+      type: 'note', midi: 12 * (octave + 1) + LETTER_SEMITONE[letter] + alter, bar,
+      sp: pendingSpace, nl: pendingBreak
+    });
+    pendingSpace = pendingBreak = false;
+  }
+  return { key, events, notes: events.filter((e) => e.type === 'note') };
+}
+
+/* ------------------------------------------------------------ cost model */
+
+const HOLE_STATE = { x: 1, '/': 0.5, '-': 0 };
+const THUMB_STATE = { T: 1, t: 0.5, '-': 0 };
+const states = (f) => [THUMB_STATE[f.thumb], ...f.holes.split('').map((c) => HOLE_STATE[c])];
+
+/** A gap is an open hole with closed holes below it — i.e. one fork. */
+function gapCount(holes) {
+  let gaps = 0, sawOpen = false;
+  for (const c of holes) {
+    if (HOLE_STATE[c] === 0) sawOpen = true;
+    else if (sawOpen) { gaps++; sawOpen = false; }
+  }
+  return gaps;
+}
+
+/** The left hand is what holds the instrument up. It only does that when the
+ *  thumb is on the bore AND at least one of holes 1-3 is down. Fail both and
+ *  the recorder is balanced on the right hand alone, which makes the note hard
+ *  to voice cleanly however simple the pattern looks. */
+function isStable(f) {
+  return f.thumb !== '-' && /[x\/]/.test(f.holes.slice(0, 3));
+}
+
+function staticCost(f) {
+  const w = CONFIG.weights, reasons = [];
+  let total = 0;
+  const gaps = gapCount(f.holes);
+  if (gaps) { total += gaps * w.fork; reasons.push(gaps > 1 ? gaps + ' forks' : 'fork fingering'); }
+  const halves = (f.holes.match(/\//g) || []).length;
+  if (halves) { total += halves * w.halfHole; reasons.push('half-holed'); }
+  if (f.thumb === 't') { total += w.pinch; reasons.push('pinched thumb'); }
+  if (f.extra) { total += f.extra; reasons.push('charged by hand in the chart'); }
+  if (f.midi < CONFIG.weakBelow) {
+    total += (CONFIG.weakBelow - f.midi) * w.lowRegister; reasons.push('weak low register');
+  }
+  if (f.midi > CONFIG.comfortableHighest) {
+    const n = f.midi - CONFIG.comfortableHighest;
+    total += n * n * w.aboveComfort;
+    reasons.push('above D6');
+  }
+  if (!isStable(f)) { total += w.unstable; reasons.push('left hand not anchoring'); }
+  return { total, reasons };
+}
+
+function transitionCost(a, b) {
+  const w = CONFIG.weights, sa = states(a), sb = states(b), reasons = [];
+  let total = 0, closing = 0, opening = 0;
+  if (a.thumb !== b.thumb) {
+    const k = [a.thumb, b.thumb].sort().join('');
+    total += CONFIG.thumbMoves[k] * CONFIG.fingerWeight[0];
+    reasons.push(k === '-t' ? 'thumb must find the pinch from fully open'
+      : k === 'Tt' ? 'crosses the register break' : 'thumb lifts clear');
+    if (sb[0] > sa[0]) closing++; else opening++;
+  }
+  for (let i = 1; i < 8; i++) {
+    const d = Math.abs(sa[i] - sb[i]);
+    if (!d) continue;
+    total += d * CONFIG.fingerWeight[i] * w.fingerMove;
+    if (sa[i] === 0.5 || sb[i] === 0.5) total += w.halfHoleMove;
+    if (sb[i] > sa[i]) closing++; else opening++;
+  }
+  if (closing && opening) { total += w.contraryMotion; reasons.push('fingers moving in opposite directions'); }
+  const moved = closing + opening;
+  if (!reasons.length && moved) reasons.push(moved + (moved === 1 ? ' finger moves' : ' fingers move at once'));
+  return { total, reasons };
+}
+
+/* --------------------------------------------------------------- solving */
+
+function evaluate(notes, shift, ceiling, chart) {
+  const pitches = notes.map((n) => n.midi + shift);
+  const low = Math.min(...pitches), high = Math.max(...pitches);
+  if (low < CONFIG.lowest || high > ceiling) return { shift, feasible: false, low, high };
+  if (pitches.some((p) => !chart[p])) return { shift, feasible: false, low, high, missing: true };
+
+  // Viterbi: the best alternate fingering for a note depends on both of its
+  // neighbours, so cheapest-note-by-note is not the cheapest path.
+  const layers = [];
+  pitches.forEach((p, i) => {
+    layers.push(chart[p].map((f) => {
+      const sc = staticCost(f);
+      if (i === 0) return { cost: sc.total, back: -1, f, sc };
+      let best = null;
+      layers[i - 1].forEach((prev, k) => {
+        const c = prev.cost + transitionCost(prev.f, f).total;
+        if (!best || c < best.cost) best = { cost: c, back: k };
+      });
+      return { cost: best.cost + sc.total, back: best.back, f, sc };
+    }));
+  });
+
+  const last = layers[layers.length - 1];
+  let idx = last.reduce((bi, n, i, a) => (n.cost < a[bi].cost ? i : bi), 0);
+  const total = last[idx].cost;
+  const chain = [];
+  for (let i = layers.length - 1; i >= 0; i--) { chain.unshift(layers[i][idx]); idx = layers[i][idx].back; }
+
+  const spots = [], perNote = [];
+  let forks = 0, halfHoles = 0, breaks = 0, aboveComfort = 0;
+  chain.forEach((node, i) => {
+    const c = node.sc;
+    let cost = c.total, why = c.reasons.slice();
+    if (c.reasons.some((r) => r.indexOf('fork') === 0 || /forks$/.test(r))) forks++;
+    if (c.reasons.indexOf('half-holed') >= 0) halfHoles++;
+    if (node.f.midi > CONFIG.comfortableHighest) aboveComfort++;
+    if (c.total > 0) spots.push({ cost: c.total, bar: notes[i].bar, kind: 'note', pitch: node.f.midi, reasons: c.reasons });
+    if (i > 0) {
+      const t = transitionCost(chain[i - 1].f, node.f);
+      cost += t.total; why = why.concat(t.reasons);
+      if (t.reasons.some((r) => /pinch|register break/.test(r))) breaks++;
+      if (t.total > 0) spots.push({
+        cost: t.total, bar: notes[i].bar, kind: 'move',
+        pitch: chain[i - 1].f.midi, pitch2: node.f.midi, reasons: t.reasons
+      });
+    }
+    perNote.push({ f: node.f, cost, bar: notes[i].bar, reasons: why, sp: notes[i].sp, nl: notes[i].nl });
+  });
+
+  return {
+    shift, feasible: true, total, low, high, perNote,
+    counts: { forks, halfHoles, breaks, aboveComfort },
+    spots: spots.sort((x, y) => y.cost - x.cost)
+  };
+}
+
+function analyse(melodySource, chartText, ceiling) {
+  const chart = parseChart(chartText);
+  const { key, events, notes } = parseMelody(melodySource);
+  if (!notes.length) throw new Error('no notes found — try something like  K:D A ddff | dA');
+  const lo = Math.min(...notes.map((n) => n.midi)), hi = Math.max(...notes.map((n) => n.midi));
+  const results = [];
+  for (let t = CONFIG.searchRange[0]; t <= CONFIG.searchRange[1]; t++) results.push(evaluate(notes, t, ceiling, chart));
+  return {
+    key, events, notes, lo, hi, ceiling,
+    span: hi - lo, capacity: ceiling - CONFIG.lowest,
+    feasible: results.filter((r) => r.feasible).sort((a, b) => a.total - b.total)
+  };
+}
+
+function render(events, shift, keyFifths, minor) {
+  const sig = keySignatureMap(keyFifths);
+  let out = '';
+  let barAcc = {};
+  for (const e of events) {
+    if (e.type === 'ws') { out += e.ch; continue; }
+    if (e.type === 'bar') { out += e.text; barAcc = {}; continue; }
+    const s = spellInKey(e.midi + shift, keyFifths, minor);
+    const slot = s.letter + s.octave;
+    const expected = slot in barAcc ? barAcc[slot] : sig[s.letter] || 0;
+    let text = '';
+    if (s.alter !== expected) {
+      text = s.alter === 0 ? '=' : s.alter > 0 ? '^'.repeat(s.alter) : '_'.repeat(-s.alter);
+      barAcc[slot] = s.alter;
+    }
+    text += s.octave >= 5 ? s.letter.toLowerCase() : s.letter;
+    if (s.octave >= 6) text += "'".repeat(s.octave - 5);
+    if (s.octave <= 3) text += ','.repeat(4 - s.octave);
+    out += text;
+  }
+  const header = 'K:' + keyName(keyFifths, minor).replace(' major', '').replace(' minor', 'm');
+  return header + '\n' + out.replace(/^[ \t\n]+/, '').replace(/[ \t\n]+$/, '');
+}
+
+/* -------------------------------------------------------- the hole column */
+
+function heat(cost) {
+  if (cost >= 6) return 'var(--hot)';
+  if (cost >= 3) return 'var(--warm)';
+  if (cost > 0) return 'var(--cool)';
+  return 'var(--ink-soft)';
+}
+
+/** One fingering laid out the way the hands sit on the instrument:
+ *  thumb | left hand (1-3) | right hand (4-7). The bottom two are double holes,
+ *  so a half-hole is drawn as one of the pair filled. */
+function holeRow(f) {
+  const ns = 'http://www.w3.org/2000/svg', W = 172, H = 26, mid = H / 2;
+  const svg = document.createElementNS(ns, 'svg');
+  svg.setAttribute('viewBox', '0 0 ' + W + ' ' + H);
+  svg.setAttribute('width', W); svg.setAttribute('height', H);
+  svg.setAttribute('role', 'img');
+  svg.setAttribute('aria-label', f.name + ': thumb ' + f.thumb + ', holes ' + f.holes);
+
+  const dot = (cx, cy, r, fill) => {
+    const c = document.createElementNS(ns, 'circle');
+    c.setAttribute('cx', cx); c.setAttribute('cy', cy); c.setAttribute('r', r);
+    c.setAttribute('stroke', 'var(--bore)'); c.setAttribute('stroke-width', '1.1');
+    c.setAttribute('fill', fill);
+    svg.appendChild(c);
+  };
+  const halfDot = (cx, cy, r) => {
+    dot(cx, cy, r, 'var(--panel)');
+    const p = document.createElementNS(ns, 'path');
+    p.setAttribute('d', 'M' + cx + ' ' + (cy - r) + ' A' + r + ' ' + r + ' 0 0 0 ' + cx + ' ' + (cy + r) + ' Z');
+    p.setAttribute('fill', 'var(--wood)');
+    svg.appendChild(p);
+  };
+  const sep = (x) => {
+    const l = document.createElementNS(ns, 'line');
+    l.setAttribute('x1', x); l.setAttribute('y1', 3);
+    l.setAttribute('x2', x); l.setAttribute('y2', H - 3);
+    l.setAttribute('stroke', 'var(--rule)'); l.setAttribute('stroke-width', '1');
+    svg.appendChild(l);
+  };
+  const mark = (x, state, r) => {
+    if (state === 'x') dot(x, mid, r, 'var(--wood)');
+    else if (state === '/') halfDot(x, mid, r);
+    else dot(x, mid, r, 'var(--panel)');
+  };
+
+  mark(11, f.thumb === 'T' ? 'x' : f.thumb === 't' ? '/' : '-', 6);
+  sep(25);
+  [39, 57, 75].forEach((x, i) => mark(x, f.holes[i], 6));
+  sep(89);
+  [103, 121].forEach((x, i) => mark(x, f.holes[i + 3], 6));
+  [141, 159].forEach((x, i) => {
+    const st = f.holes[i + 5];
+    dot(x, mid - 5, 4, st === 'x' || st === '/' ? 'var(--wood)' : 'var(--panel)');
+    dot(x, mid + 5, 4, st === 'x' ? 'var(--wood)' : 'var(--panel)');
+  });
+  return svg;
+}
+
+/* ---------------------------------------------------------------- the app */
+
+const $ = (id) => document.getElementById(id);
+let selectedShift = null;
+
+/* The whole state lives in the URL fragment, base64'd. The fragment rather than
+ * a query string because it survives being opened straight off the filesystem,
+ * where query params and replaceState are not always allowed. */
+function b64(str) {
+  const bytes = new TextEncoder().encode(str);
+  let bin = '';
+  for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+  return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+function unb64(t) {
+  const bin = atob(t.replace(/-/g, '+').replace(/_/g, '/'));
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  return new TextDecoder().decode(bytes);
+}
+
+function saveState() {
+  const parts = ['m=' + b64($('melody').value)];
+  // only carry the chart when it has been edited, so ordinary links stay short
+  if ($('chart').value.trim() !== DEFAULT_CHART.trim()) parts.push('c=' + b64($('chart').value));
+  if ($('spell').value !== 'c') parts.push('s=' + $('spell').value);
+  const hash = '#' + parts.join('&');
+  try { history.replaceState(null, '', hash); } catch (e) { location.hash = hash; }
+}
+
+function loadState() {
+  const raw = location.hash.replace(/^#/, '');
+  if (!raw) return;
+  const q = {};
+  raw.split('&').forEach((kv) => {
+    const i = kv.indexOf('=');
+    if (i > 0) q[kv.slice(0, i)] = kv.slice(i + 1);
+  });
+  try {
+    if (q.m) $('melody').value = unb64(q.m);
+    if (q.c) $('chart').value = unb64(q.c);
+    if (q.s) $('spell').value = q.s;
+  } catch (e) {
+    // a truncated or hand-edited link: fall back to the defaults already set
+  }
+}
+
+function describeSpot(s, kf, minor) {
+  const what = s.kind === 'note'
+    ? pitchName(s.pitch, kf, minor)
+    : pitchName(s.pitch, kf, minor) + ' \u2192 ' + pitchName(s.pitch2, kf, minor);
+  return { what: what, where: 'bar ' + s.bar, why: s.reasons.join(', '), cost: s.cost };
+}
+
+function draw() {
+  saveState();
+  const out = $('out'), facts = $('facts'), cerr = $('charterr');
+  out.innerHTML = ''; facts.innerHTML = ''; cerr.innerHTML = '';
+
+  let a;
+  try {
+    a = analyse($('melody').value, $('chart').value, CONFIG.absoluteHighest);
+  } catch (e) {
+    const box = document.createElement('div');
+    box.className = 'err';
+    box.textContent = e.message;
+    (/line \d+|chart/.test(e.message) ? cerr : out).appendChild(box);
+    if (/line \d+|chart/.test(e.message)) $('chartbox').open = true;
+    return;
+  }
+
+  const kf = a.key.fifths, km = a.key.minor;
+  const row = (k, v) => {
+    const d = document.createElement('div');
+    d.innerHTML = '<span></span><span></span>';
+    d.children[0].textContent = k; d.children[1].textContent = v;
+    facts.appendChild(d);
+  };
+  row('Key as written', keyName(kf, km));
+  row('Notes', String(a.notes.length));
+  row('Range', pitchName(a.lo, kf, km) + '\u2013' + pitchName(a.hi, kf, km) + '  (' + a.span + ' st)');
+  row('Instrument', 'F4\u2013G6  (' + a.capacity + ' st)');
+
+  if (!a.feasible.length) {
+    const box = document.createElement('div');
+    box.className = 'fail';
+    box.textContent = a.span > a.capacity
+      ? 'Nothing fits. The melody spans ' + a.span + ' semitones and the instrument gives you '
+        + a.capacity + '. Raise the ceiling, or accept that this one needs octave displacement.'
+      : 'Nothing fits inside the search range, and the span is not the reason — check the chart covers every pitch.';
+    out.appendChild(box);
+    return;
+  }
+
+  if (selectedShift === null || !a.feasible.some((r) => r.shift === selectedShift)) {
+    selectedShift = a.feasible[0].shift;
+  }
+
+  const h2 = document.createElement('h2');
+  h2.textContent = a.feasible.length + ' transpositions fit \u00b7 easiest first';
+  out.appendChild(h2);
+
+  const table = document.createElement('table');
+  table.innerHTML = '<thead><tr><th class="num">Shift</th><th>Key</th><th>Range</th>'
+    + '<th class="num">Cost</th><th>What makes it hard</th></tr></thead><tbody></tbody>';
+  const tbody = table.querySelector('tbody');
+
+  a.feasible.slice(0, 8).forEach((r) => {
+    const nf = transposeKey(kf, r.shift);
+    const tags = [];
+    if (r.counts.forks) tags.push(r.counts.forks + ' fork');
+    if (r.counts.halfHoles) tags.push(r.counts.halfHoles + ' half-hole');
+    if (r.counts.breaks) tags.push(r.counts.breaks + ' thumb change');
+    if (r.counts.aboveComfort) tags.push(r.counts.aboveComfort + ' high');
+    const tr = document.createElement('tr');
+    tr.tabIndex = 0;
+    tr.setAttribute('aria-selected', r.shift === selectedShift);
+    tr.innerHTML = '<td class="num"></td><td></td><td></td><td class="num"></td><td class="tag"></td>';
+    tr.children[0].textContent = (r.shift > 0 ? '+' : '') + r.shift;
+    tr.children[1].textContent = keyName(nf, km);
+    tr.children[2].textContent = pitchName(r.low, nf, km) + '\u2013' + pitchName(r.high, nf, km);
+    tr.children[3].textContent = r.total.toFixed(1);
+    tr.children[4].textContent = tags.join(', ') || 'nothing';
+    const pick = () => { selectedShift = r.shift; draw(); };
+    tr.addEventListener('click', pick);
+    tr.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); pick(); } });
+    tbody.appendChild(tr);
+  });
+  out.appendChild(table);
+
+  const r = a.feasible.find((x) => x.shift === selectedShift);
+  const trueKey = transposeKey(kf, r.shift);
+  const spellC = $('spell').value === 'c';
+  const dk = spellC ? 0 : trueKey, dm = spellC ? false : km;
+
+  const title = document.createElement('div');
+  title.className = 'result-key';
+  title.textContent = (r.shift > 0 ? '+' : '') + r.shift + ' semitones \u2192 ' + keyName(trueKey, km);
+  out.appendChild(title);
+
+  const staff = document.createElement('pre');
+  staff.className = 'staff';
+  staff.textContent = render(a.events, r.shift, dk, dm);
+  out.appendChild(staff);
+
+  const list = document.createElement('div');
+  list.className = 'notes';
+  let bar = null;
+  r.perNote.forEach((pn, i) => {
+    if (pn.nl && i > 0) {
+      const d = document.createElement('div');
+      d.className = 'linebreak';
+      list.appendChild(d);
+    } else if (pn.sp && pn.bar === bar && i > 0) {
+      const g = document.createElement('div');
+      g.className = 'gap';
+      list.appendChild(g);
+    }
+    if (pn.bar !== bar) {
+      bar = pn.bar;
+      const b = document.createElement('div');
+      b.className = 'barmark';
+      b.textContent = 'bar ' + bar;
+      list.appendChild(b);
+    }
+    const row = document.createElement('div');
+    row.className = 'nrow';
+    const nm = document.createElement('span');
+    nm.className = 'nm';
+    nm.textContent = pitchName(pn.f.midi, dk, dm);
+    nm.style.color = heat(pn.cost);
+    const ct = document.createElement('span');
+    ct.className = 'ct';
+    ct.textContent = pn.cost ? pn.cost.toFixed(1) : '\u2013';
+    ct.style.color = heat(pn.cost);
+    const why = document.createElement('span');
+    why.className = 'why';
+    why.textContent = pn.reasons.join(', ');
+    why.title = pn.reasons.join(', ');
+    row.appendChild(nm); row.appendChild(holeRow(pn.f));
+    row.appendChild(ct); row.appendChild(why);
+    list.appendChild(row);
+  });
+  out.appendChild(list);
+
+  const legend = document.createElement('p');
+  legend.className = 'legend';
+  legend.textContent = 'thumb | left hand 1-3 | right hand 4-7  \u00b7  '
+    + 'filled = closed, half = pinched or half-holed, open = open  \u00b7  '
+    + 'cost covers the note and the move into it, so \u2013 means free';
+  out.appendChild(legend);
+
+  if (r.spots.length) {
+    const h = document.createElement('h2');
+    h.style.marginTop = '22px';
+    h.textContent = 'Hardest moments';
+    out.appendChild(h);
+    const ul = document.createElement('ul');
+    ul.className = 'spots';
+    r.spots.slice(0, 5).forEach((s) => {
+      const d = describeSpot(s, dk, dm);
+      const li = document.createElement('li');
+      li.innerHTML = '<b></b><em></em><span style="margin-left:auto"></span>';
+      li.children[0].textContent = d.what;
+      li.children[1].textContent = d.why + ' \u00b7 ' + d.where;
+      li.children[2].textContent = d.cost.toFixed(1);
+      li.children[2].style.color = heat(d.cost);
+      ul.appendChild(li);
+    });
+    out.appendChild(ul);
+  }
+
+  const flat = (t) => t.split('\n').slice(1).join(' ').replace(/\s+/g, ' ').trim().slice(0, 26);
+  const exA = flat(render(a.events, r.shift, trueKey, km));
+  const exB = flat(render(a.events, r.shift, 0, false));
+  $('spellex').textContent = exA === exB
+    ? 'Same either way for this tune: ' + exA + ' \u2026'
+    : 'New key: ' + exA + ' \u2026   /   Always C: ' + exB + ' \u2026';
+
+  const note = document.createElement('p');
+  note.className = 'note';
+  note.textContent = 'Cost is arbitrary units \u2014 only the ranking means anything, and it means only as much as the chart does.';
+  out.appendChild(note);
+}
+
+$('chart').value = DEFAULT_CHART;
+loadState();
+if ($('chart').value.trim() !== DEFAULT_CHART.trim()) $('chartbox').open = true;
+['melody', 'chart'].forEach((id) => $(id).addEventListener('input', () => { selectedShift = null; draw(); }));
+$('spell').addEventListener('change', draw);
+draw();
+</script>
+</body>
+</html>
