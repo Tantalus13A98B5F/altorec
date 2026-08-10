@@ -128,7 +128,7 @@
 
   ul.spots { list-style: none; padding: 0; margin: 10px 0 0; font-size: 13px; }
   ul.spots li { padding: 6px 0; border-bottom: 1px solid var(--rule); display: flex; gap: 10px; align-items: baseline; }
-  ul.spots b { font-weight: 600; flex: 0 0 8.5em; }
+  ul.spots b { font-weight: 600; flex: 0 0 auto; min-width: 4.5em; }
   ul.spots em { font-style: normal; color: var(--ink-soft); flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
   .fail, .err {
@@ -151,7 +151,7 @@
   <div>
     <section>
       <h2>Melody</h2>
-      <textarea id="melody" spellcheck="false">K:D
+      <textarea id="melody" spellcheck="false">K:D T:The Trout
 A|ddff|dA|AAedcB|A A|ddff|dAd|cBcdB|A A|
 ccdcBc|dAd|cccgec|d d|BBBd|dA|Aec|d d|BBBd|
 dA|Aec|d||</textarea>
@@ -320,6 +320,11 @@ function parseMelody(source) {
     key = parseKey(header[1]);
     body = source.slice(0, header.index) + source.slice(header.index + header[0].length);
   }
+  // A "T:" line gives the tune a name; any other info field (M:, L:, Q: …) is
+  // dropped so its text isn't read as notes.
+  const titleMatch = /^[ \t]*T\s*:\s*(.+)$/im.exec(body);
+  const title = titleMatch ? titleMatch[1].trim() : '';
+  body = body.replace(/^[ \t]*[A-Za-z]\s*:.*$/gm, '');
   const sig = keySignatureMap(key.fifths);
   const events = [];
   let bar = 1, barAcc = {};
@@ -376,7 +381,7 @@ function parseMelody(source) {
     });
     pendingSpace = pendingBreak = false;
   }
-  return { key, events, notes: events.filter((e) => e.type === 'note') };
+  return { key, title, events, notes: events.filter((e) => e.type === 'note') };
 }
 
 /* ------------------------------------------------------------ cost model */
@@ -507,13 +512,13 @@ function evaluate(notes, shift, ceiling, chart) {
 
 function analyse(melodySource, chartText, ceiling) {
   const chart = parseChart(chartText);
-  const { key, events, notes } = parseMelody(melodySource);
+  const { key, title, events, notes } = parseMelody(melodySource);
   if (!notes.length) throw new Error('no notes found — try something like  K:D A ddff | dA');
   const lo = Math.min(...notes.map((n) => n.midi)), hi = Math.max(...notes.map((n) => n.midi));
   const results = [];
   for (let t = CONFIG.searchRange[0]; t <= CONFIG.searchRange[1]; t++) results.push(evaluate(notes, t, ceiling, chart));
   return {
-    key, events, notes, lo, hi, ceiling,
+    key, title, events, notes, lo, hi, ceiling,
     span: hi - lo, capacity: ceiling - CONFIG.lowest,
     feasible: results.filter((r) => r.feasible).sort((a, b) => a.total - b.total)
   };
@@ -658,6 +663,7 @@ function draw() {
   saveState();
   const out = $('out'), facts = $('facts'), cerr = $('charterr');
   out.innerHTML = ''; facts.innerHTML = ''; cerr.innerHTML = '';
+  document.title = 'Alto recorder — transposition finder';
 
   let a;
   try {
@@ -737,6 +743,7 @@ function draw() {
 
   const r = a.feasible.find((x) => x.shift === selectedShift);
   const trueKey = transposeKey(kf, r.shift);
+  document.title = (a.title || 'Untitled') + ' (' + keyName(trueKey, km) + ', ' + a.notes.length + ' notes)';
   const spellC = $('spell').value === 'c';
   const dk = spellC ? 0 : trueKey, dm = spellC ? false : km;
 
