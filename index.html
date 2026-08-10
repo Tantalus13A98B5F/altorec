@@ -524,7 +524,7 @@ function analyse(melodySource, chartText, ceiling) {
   };
 }
 
-function render(events, shift, keyFifths, minor) {
+function render(events, shift, keyFifths, minor, title) {
   const sig = keySignatureMap(keyFifths);
   let out = '';
   let barAcc = {};
@@ -544,7 +544,8 @@ function render(events, shift, keyFifths, minor) {
     if (s.octave <= 3) text += ','.repeat(4 - s.octave);
     out += text;
   }
-  const header = 'K:' + keyName(keyFifths, minor).replace(' major', '').replace(' minor', 'm');
+  const header = (title ? 'T:' + title + '\n' : '') +
+    'K:' + keyName(keyFifths, minor).replace(' major', '').replace(' minor', 'm');
   return header + '\n' + out.replace(/^[ \t\n]+/, '').replace(/[ \t\n]+$/, '');
 }
 
@@ -607,34 +608,68 @@ function holeRow(f) {
 
 const $ = (id) => document.getElementById(id);
 let selectedShift = null;
+// The melody the page ships with; a pristine visit stays fragment-free.
+const DEFAULT_MELODY = $('melody').value;
 
-/* The whole state lives in the URL fragment, base64'd. The fragment rather than
- * a query string because it survives being opened straight off the filesystem,
- * where query params and replaceState are not always allowed. */
-function b64(str) {
-  const bytes = new TextEncoder().encode(str);
+/* The whole state lives in the URL fragment, base64url'd. The fragment rather
+ * than a query string because it survives being opened straight off the
+ * filesystem, where query params and replaceState are not always allowed. */
+function bytesToB64(bytes) {
   let bin = '';
   for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
   return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 }
-function unb64(t) {
+function b64ToBytes(t) {
   const bin = atob(t.replace(/-/g, '+').replace(/_/g, '/'));
   const bytes = new Uint8Array(bin.length);
   for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-  return new TextDecoder().decode(bytes);
+  return bytes;
 }
 
-function saveState() {
-  const parts = ['m=' + b64($('melody').value)];
-  // only carry the chart when it has been edited, so ordinary links stay short
-  if ($('chart').value.trim() !== DEFAULT_CHART.trim()) parts.push('c=' + b64($('chart').value));
+/* deflate/inflate via the browser's native streams (no dependency). */
+async function deflate(bytes) {
+  const cs = new CompressionStream('deflate-raw');
+  const w = cs.writable.getWriter(); w.write(bytes); w.close();
+  return new Uint8Array(await new Response(cs.readable).arrayBuffer());
+}
+async function inflate(bytes) {
+  const ds = new DecompressionStream('deflate-raw');
+  const w = ds.writable.getWriter(); w.write(bytes); w.close();
+  return new Uint8Array(await new Response(ds.readable).arrayBuffer());
+}
+
+/* Pack a string for the URL. We try compression, but keep whichever of the two
+ * is shorter so short melodies (where deflate's overhead loses) never regress.
+ * A leading '~' — outside the base64url alphabet — flags the compressed form;
+ * its absence means plain base64, so links from before this change still load. */
+async function pack(str) {
+  const bytes = new TextEncoder().encode(str);
+  const plain = bytesToB64(bytes);
+  if (typeof CompressionStream === 'undefined') return plain;
+  try {
+    const comp = '~' + bytesToB64(await deflate(bytes));
+    return comp.length < plain.length ? comp : plain;
+  } catch (e) {
+    return plain;
+  }
+}
+async function unpack(t) {
+  if (t[0] === '~') return new TextDecoder().decode(await inflate(b64ToBytes(t.slice(1))));
+  return new TextDecoder().decode(b64ToBytes(t));
+}
+
+async function saveState() {
+  // Only carry what has been edited, so an untouched page stays fragment-free.
+  const parts = [];
+  if ($('melody').value.trim() !== DEFAULT_MELODY.trim()) parts.push('m=' + await pack($('melody').value));
+  if ($('chart').value.trim() !== DEFAULT_CHART.trim()) parts.push('c=' + await pack($('chart').value));
   if ($('spell').value !== 'c') parts.push('s=' + $('spell').value);
   if (selectedShift !== null) parts.push('t=' + selectedShift);
-  const hash = '#' + parts.join('&');
+  const hash = parts.length ? '#' + parts.join('&') : location.pathname + location.search;
   try { history.replaceState(null, '', hash); } catch (e) { location.hash = hash; }
 }
 
-function loadState() {
+async function loadState() {
   const raw = location.hash.replace(/^#/, '');
   if (!raw) return;
   const q = {};
@@ -643,8 +678,8 @@ function loadState() {
     if (i > 0) q[kv.slice(0, i)] = kv.slice(i + 1);
   });
   try {
-    if (q.m) $('melody').value = unb64(q.m);
-    if (q.c) $('chart').value = unb64(q.c);
+    if (q.m) $('melody').value = await unpack(q.m);
+    if (q.c) $('chart').value = await unpack(q.c);
     if (q.s) $('spell').value = q.s;
     if (q.t !== undefined) { const t = parseInt(q.t, 10); if (!isNaN(t)) selectedShift = t; }
   } catch (e) {
@@ -754,7 +789,7 @@ function draw() {
 
   const staff = document.createElement('pre');
   staff.className = 'staff';
-  staff.textContent = render(a.events, r.shift, dk, dm);
+  staff.textContent = render(a.events, r.shift, dk, dm, a.title);
   out.appendChild(staff);
 
   const list = document.createElement('div');
@@ -837,12 +872,14 @@ function draw() {
   out.appendChild(note);
 }
 
-$('chart').value = DEFAULT_CHART;
-loadState();
-if ($('chart').value.trim() !== DEFAULT_CHART.trim()) $('chartbox').open = true;
 ['melody', 'chart'].forEach((id) => $(id).addEventListener('input', () => { selectedShift = null; draw(); }));
 $('spell').addEventListener('change', draw);
-draw();
+(async () => {
+  $('chart').value = DEFAULT_CHART;
+  await loadState();
+  if ($('chart').value.trim() !== DEFAULT_CHART.trim()) $('chartbox').open = true;
+  draw();
+})();
 </script>
 </body>
 </html>
