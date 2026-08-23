@@ -360,6 +360,10 @@ function parseChart(text) {
  * events so they survive into the transposed output and into the note list. */
 function parseMelody(source) {
   let key = { fifths: 0, minor: false }, sig = keySignatureMap(0);
+  // The first K: is the tune's key and belongs in the header; any K: after it is
+  // a key change, and has to be carried into the output as one — recorded as a
+  // distance along the line of fifths so it survives transposition.
+  let baseKey = null;
   let title = '';
   const events = [];
   let bar = 1, barAcc = {};
@@ -373,21 +377,25 @@ function parseMelody(source) {
     const field = comment ? null : /^[ \t]*([A-Za-z])[ \t]*:[ \t]*(.*)$/.exec(line);
 
     if (comment || field) {
+      let keyChange = false;
       if (comment) {
         events.push({ type: 'text', text: line });
         pendingText.push(line.replace(/^[ \t]*%+[ \t]*/, ''));
       } else if (field[1] === 'K') {
         key = parseKey(field[2]);
         sig = keySignatureMap(key.fifths);
+        if (baseKey === null) baseKey = key;
+        else { events.push({ type: 'key', line: true, rel: key.fifths - baseKey.fifths, minor: key.minor }); keyChange = true; }
       } else if (field[1] === 'T') {
         title = field[2].trim();
       } else {
         // M:, L:, Q: and friends: not music, but not ours to throw away either.
         events.push({ type: 'text', text: line });
       }
-      // A consumed K:/T: line takes its newline with it; everything else keeps
-      // the line break it sat on.
-      if (li < lines.length - 1 && !(field && 'KT'.indexOf(field[1]) >= 0)) {
+      // A consumed K:/T: line takes its newline with it; a K: that turned into a
+      // key change stays on the page, so it keeps its line break.
+      const consumed = Boolean(field) && 'KT'.indexOf(field[1]) >= 0 && !keyChange;
+      if (li < lines.length - 1 && !consumed) {
         events.push({ type: 'ws', ch: '\n' });
         pendingBreak = true;
       }
@@ -405,11 +413,24 @@ function parseMelody(source) {
           i += bm[0].length - 1; bar++; barAcc = {}; continue;
         }
       }
-      // An inline field is not music. Skip it rather than reading its letters as
-      // notes — [K:G] would otherwise contribute a G.
+      // An inline field is not music: its letters must not be read as notes —
+      // [K:G] would otherwise contribute a G. A [K:] does mean something, though,
+      // so it changes the key from here on and is kept for the output; the rest
+      // ([M:3/4] and friends) are passed through untouched.
       if (ch === '[') {
-        const fm = /^\[[A-Za-z]:[^\]]*\]/.exec(line.slice(i));
-        if (fm) { i += fm[0].length - 1; continue; }
+        const fm = /^\[([A-Za-z]):([^\]]*)\]/.exec(line.slice(i));
+        if (fm) {
+          if (fm[1] === 'K') {
+            key = parseKey(fm[2]);
+            sig = keySignatureMap(key.fifths);
+            if (baseKey === null) baseKey = key;
+            else events.push({ type: 'key', rel: key.fifths - baseKey.fifths, minor: key.minor });
+            barAcc = {};
+          } else {
+            events.push({ type: 'text', text: fm[0] });
+          }
+          i += fm[0].length - 1; continue;
+        }
       }
       if (/\s/.test(ch)) {
         events.push({ type: 'ws', ch });
@@ -451,7 +472,7 @@ function parseMelody(source) {
     }
   });
 
-  return { key, title, events, notes: events.filter((e) => e.type === 'note') };
+  return { key: baseKey || key, title, events, notes: events.filter((e) => e.type === 'note') };
 }
 
 /* ------------------------------------------------------------ cost model */
@@ -597,15 +618,32 @@ function analyse(melodySource, chartText, ceiling) {
   };
 }
 
+/** Fold a position on the line of fifths back into the keys people write in. */
+function normFifths(f) {
+  while (f > 6) f -= 12;
+  while (f < -6) f += 12;
+  return f;
+}
+
 function render(events, shift, keyFifths, minor, title) {
-  const sig = keySignatureMap(keyFifths);
+  let curF = keyFifths, curM = minor;
+  let sig = keySignatureMap(curF);
   let out = '';
   let barAcc = {};
   for (const e of events) {
     if (e.type === 'ws') { out += e.ch; continue; }
     if (e.type === 'text') { out += e.text; continue; }
     if (e.type === 'bar') { out += e.text; barAcc = {}; continue; }
-    const s = spellInKey(e.midi + shift, keyFifths, minor);
+    // A key change moves the same distance along the line of fifths that the
+    // header key moved, so the tune's internal relationships survive the shift.
+    if (e.type === 'key') {
+      curF = normFifths(keyFifths + e.rel); curM = e.minor;
+      sig = keySignatureMap(curF); barAcc = {};
+      const name = 'K:' + keyName(curF, curM).replace(' major', '').replace(' minor', 'm');
+      out += e.line ? name : '[' + name + ']';
+      continue;
+    }
+    const s = spellInKey(e.midi + shift, curF, curM);
     const slot = s.letter + s.octave;
     const expected = slot in barAcc ? barAcc[slot] : sig[s.letter] || 0;
     let text = '';
