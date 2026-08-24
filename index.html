@@ -227,15 +227,27 @@ const CONFIG = {
   lowest: 65, comfortableHighest: 86, absoluteHighest: 91, weakBelow: 67,
   searchRange: [-12, 13],
   weights: {
-    fork: 2.0,          // cross fingerings are awkward but perfectly doable
-    halfHole: 7.0,      // half-holing is a different order of difficulty
-    unstable: 4.0,      // left hand not anchoring the instrument
-    pinch: 0.5,
-    lowRegister: 1.5,
-    aboveComfort: 1.2,  // times the SQUARE of semitones above D6, so the top
-                        // of the range prices itself out instead of needing a
-                        // ceiling setting
-    fingerMove: 1.0, halfHoleMove: 2.0, contraryMotion: 1.5
+    // The static side prices what a fingering asks of you for as long as it
+    // lasts: the register it sits in, whether the instrument is being held up,
+    // and whether the hand is held in a shape it would not otherwise take.
+    // The two ends of the range and a hand losing its bearings hurt most in
+    // practice, so those are priced well above plain finger travel.
+    fork: 2.0,            // per open hole bracketed by closed ones in one hand
+    lowRegister: 3.0,     // per semitone below weakBelow
+    aboveComfort: 2.4,    // times the SQUARE of semitones above D6, so the top
+                          // of the range prices itself out instead of needing a
+                          // ceiling setting
+    unstable: 1.0,        // left hand not anchoring: worth noting, not much more
+
+    // Everything else is a cost of movement.
+    fingerMove: 1.0,
+    halfLanding: 4.0,     // finding a half-hole is the expensive direction
+    halfLeaving: 1.0,     // sliding off one is not
+    pinchHold: 0.5,       // fingers moving under a thumb already holding a pinch
+    splitHand: 2.5,       // per finger held still between two that move
+    contraryMotion: 3.0,  // per finger having to go against the rest
+    substitution: 3.0     // on top of the above when nothing stays covered at
+                          // all: the hand has no anchor to pivot on
   },
   // The thumb is three discrete positions, not a sliding scale, and the moves
   // between them are not symmetric. Pinching is the only one needing precision;
@@ -477,14 +489,24 @@ const HOLE_STATE = { x: 1, '/': 0.5, '-': 0 };
 const THUMB_STATE = { T: 1, t: 0.5, '-': 0 };
 const states = (f) => [THUMB_STATE[f.thumb], ...f.holes.split('').map((c) => HOLE_STATE[c])];
 
-/** A gap is an open hole with closed holes below it — i.e. one fork. */
-function gapCount(holes) {
-  let gaps = 0, sawOpen = false;
-  for (const c of holes) {
-    if (HOLE_STATE[c] === 0) sawOpen = true;
-    else if (sawOpen) { gaps++; sawOpen = false; }
+// The holes each hand is responsible for, as indices into the state array.
+const HANDS = [[1, 2, 3], [4, 5, 6, 7]];
+
+/** A fork is an open hole with closed holes on both sides of it *within one
+ *  hand* — the hand held in a shape it would not otherwise take. An open hole
+ *  at either end of a hand is not a fork: nothing is bracketing it. This is why
+ *  x-xx--- forks (2 open between 1 and 3) and -xx---- does not (1 is simply the
+ *  top of the pattern), and it makes the thumb-vent case fall out for free. */
+function forkCount(holes) {
+  const st = holes.split('').map((c) => HOLE_STATE[c]);
+  let forks = 0;
+  for (const hand of HANDS) {
+    const h = hand.map((i) => st[i - 1]);
+    const first = h.findIndex((v) => v > 0), last = h.length - 1 - [...h].reverse().findIndex((v) => v > 0);
+    if (first < 0) continue;
+    for (let i = first + 1; i < last; i++) if (h[i] === 0) forks++;
   }
-  return gaps;
+  return forks;
 }
 
 /** The left hand is what holds the instrument up. It only does that when the
@@ -495,48 +517,69 @@ function isStable(f) {
   return f.thumb !== '-' && /[x\/]/.test(f.holes.slice(0, 3));
 }
 
+/** The set of holes (1-7) a fingering keeps covered. Two fingerings sharing
+ *  none of them leave the hand nothing at all to pivot on — which is contrary
+ *  motion in its worst form rather than a separate difficulty. */
+function covered(f) {
+  const set = [];
+  f.holes.split('').forEach((c, i) => { if (HOLE_STATE[c] > 0) set.push(i); });
+  return set;
+}
+
+/** What the note costs for as long as it lasts. */
 function staticCost(f) {
-  const w = CONFIG.weights, reasons = [];
-  let total = 0;
-  const gaps = gapCount(f.holes);
-  if (gaps) { total += gaps * w.fork; reasons.push(gaps > 1 ? gaps + ' forks' : 'fork fingering'); }
-  const halves = (f.holes.match(/\//g) || []).length;
-  if (halves) { total += halves * w.halfHole; reasons.push('half-holed'); }
-  if (f.thumb === 't') { total += w.pinch; reasons.push('pinched thumb'); }
-  if (f.extra) { total += f.extra; reasons.push('charged by hand in the chart'); }
-  if (f.midi < CONFIG.weakBelow) {
-    total += (CONFIG.weakBelow - f.midi) * w.lowRegister; reasons.push('weak low register');
-  }
+  const w = CONFIG.weights;
+  let total = f.extra + forkCount(f.holes) * w.fork;
+  if (f.midi < CONFIG.weakBelow) total += (CONFIG.weakBelow - f.midi) * w.lowRegister;
   if (f.midi > CONFIG.comfortableHighest) {
     const n = f.midi - CONFIG.comfortableHighest;
     total += n * n * w.aboveComfort;
-    reasons.push('above D6');
   }
-  if (!isStable(f)) { total += w.unstable; reasons.push('left hand not anchoring'); }
-  return { total, reasons };
+  if (!isStable(f)) total += w.unstable;
+  return total;
 }
 
+/** What it costs to get from one fingering to the next. */
 function transitionCost(a, b) {
-  const w = CONFIG.weights, sa = states(a), sb = states(b), reasons = [];
-  let total = 0, closing = 0, opening = 0;
+  const w = CONFIG.weights, sa = states(a), sb = states(b);
+  let total = 0, closing = 0, opening = 0, halfInto = 0, halfOutOf = 0;
+
   if (a.thumb !== b.thumb) {
-    const k = [a.thumb, b.thumb].sort().join('');
-    total += CONFIG.thumbMoves[k] * CONFIG.fingerWeight[0];
-    reasons.push(k === '-t' ? 'thumb must find the pinch from fully open'
-      : k === 'Tt' ? 'crosses the register break' : 'thumb lifts clear');
+    total += CONFIG.thumbMoves[[a.thumb, b.thumb].sort().join('')] * CONFIG.fingerWeight[0];
     if (sb[0] > sa[0]) closing++; else opening++;
   }
   for (let i = 1; i < 8; i++) {
-    const d = Math.abs(sa[i] - sb[i]);
-    if (!d) continue;
-    total += d * CONFIG.fingerWeight[i] * w.fingerMove;
-    if (sa[i] === 0.5 || sb[i] === 0.5) total += w.halfHoleMove;
+    if (sa[i] === sb[i]) continue;
+    total += Math.abs(sa[i] - sb[i]) * CONFIG.fingerWeight[i] * w.fingerMove;
+    if (sb[i] === 0.5) halfInto++;
+    else if (sa[i] === 0.5) halfOutOf++;
     if (sb[i] > sa[i]) closing++; else opening++;
   }
-  if (closing && opening) { total += w.contraryMotion; reasons.push('fingers moving in opposite directions'); }
-  const moved = closing + opening;
-  if (!reasons.length && moved) reasons.push(moved + (moved === 1 ? ' finger moves' : ' fingers move at once'));
-  return { total, reasons };
+  // A repeated note holds the fingering it already has: there is no move to
+  // price, and none of what follows applies.
+  if (!closing && !opening) return 0;
+
+  // Splaying: the fingers that move do not form one contiguous block, so the
+  // hand cannot travel as a unit — it has to hold some fingers down inside the
+  // stretch it is moving. Each extra group costs. A4 xxxxx-- to E5 x------
+  // lifts 2,3,4,5 together and is one group; to E5 -xx---- it lifts 1, holds
+  // 2 and 3, lifts 4 and 5, and is two. Counted across all seven holes rather
+  // than hand by hand, since the hands are not independent of each other, and
+  // without the thumb, which is on the far side of the bore and free of them.
+  let groups = 0;
+  for (let i = 1; i <= 7; i++) if (sa[i] !== sb[i] && (i === 1 || sa[i - 1] === sb[i - 1])) groups++;
+  if (groups > 1) total += (groups - 1) * w.splitHand;
+
+  total += halfInto * w.halfLanding + halfOutOf * w.halfLeaving;
+  if (a.thumb === 't' && b.thumb === 't') total += w.pinchHold;
+
+  // Contrary motion is priced by how many fingers actually have to fight the
+  // rest — the smaller of the two directions, since that is the group going
+  // against the grain.
+  total += Math.min(closing, opening) * w.contraryMotion;
+  const ca = covered(a), cb = covered(b);
+  if (ca.length && cb.length && !ca.some((i) => cb.indexOf(i) >= 0)) total += w.substitution;
+  return total;
 }
 
 /* --------------------------------------------------------------- solving */
@@ -553,16 +596,16 @@ function evaluate(notes, shift, ceiling, chart) {
   pitches.forEach((p, i) => {
     layers.push(chart[p].map((f) => {
       const sc = staticCost(f);
-      if (i === 0) return { cost: sc.total, back: -1, f, sc };
+      if (i === 0) return { cost: sc, back: -1, f };
       let best = null;
       layers[i - 1].forEach((prev, k) => {
         const t = transitionCost(prev.f, f);
-        const c = prev.cost + t.total;
+        const c = prev.cost + t;
         if (!best || c < best.cost) best = { cost: c, back: k, t };
       });
       // best.t is the move from the predecessor the backtrack will pick, so the
       // chain walk below reads it off rather than costing the pair a second time.
-      return { cost: best.cost + sc.total, back: best.back, t: best.t, f, sc };
+      return { cost: best.cost + sc, back: best.back, t: best.t, f, sc };
     }));
   });
 
@@ -572,19 +615,20 @@ function evaluate(notes, shift, ceiling, chart) {
   const chain = [];
   for (let i = layers.length - 1; i >= 0; i--) { chain.unshift(layers[i][idx]); idx = layers[i][idx].back; }
 
-  // The reasons are still counted — they are what the ranking table's tags are
-  // made of — but only the totals leave here: the sheet shows cost as colour.
+  // The ranking table's tags are read straight off the chosen fingerings rather
+  // than off the cost model, so they say what you will be doing, not what it
+  // was charged for.
   const perNote = [];
   let forks = 0, halfHoles = 0, breaks = 0, aboveComfort = 0;
   chain.forEach((node, i) => {
-    const c = node.sc;
-    let cost = c.total;
-    if (c.reasons.some((r) => /fork/.test(r))) forks++;
-    if (c.reasons.indexOf('half-holed') >= 0) halfHoles++;
+    let cost = staticCost(node.f);
+    if (forkCount(node.f.holes)) forks++;
+    if (node.f.holes.indexOf('/') >= 0) halfHoles++;
     if (node.f.midi > CONFIG.comfortableHighest) aboveComfort++;
     if (i > 0) {
-      cost += node.t.total;
-      if (node.t.reasons.some((r) => /pinch|register break/.test(r))) breaks++;
+      cost += node.t;
+      const prev = chain[i - 1].f;
+      if (prev.thumb !== node.f.thumb && (prev.thumb === 't' || node.f.thumb === 't')) breaks++;
     }
     perNote.push({ f: node.f, cost, bar: notes[i].bar, sp: notes[i].sp, nl: notes[i].nl, pre: notes[i].pre });
   });
