@@ -50,7 +50,6 @@ async function run() {
   app.parseMSCX(xml, metadata);
   check('No title', metadata.title, '');
   check('Editable ABC', app.parseABC(app.melodyToABC(melody)), melody);
-  check('Versioned round trip', await app.deserializeMelody(await app.serializeMelody(melody)), melody);
   for (const [bad, pattern] of [['<broken', /Invalid/], [score(''), /No notes/],
       [score(note(128)), /MIDI/], [score(note(60) + '</voice><voice>' + note(61)), /voices/],
       [score('<Chord><Note/><Note/></Chord>'), /chord/]]) {
@@ -58,17 +57,52 @@ async function run() {
     try { app.parseMSCX(bad); } catch (error) { message = error.message; }
     check('Reject ' + pattern, pattern.test(message), true);
   }
+  const rested = app.parseMSCX(score(note(69) + '<Rest/>' + note(71), '<Rest/>', note(72)), metadata);
+  const source = app.melodyToABC(rested, metadata.rests);
+  check('Imported rests', source, 'K:C\nAzB|z|c');
+  input('melody').value = source;
+  input('melody').dispatchEvent(new Event('input'));
+  check('Rest gaps without extra fingerings', ['.rest', '.cell', '.bar'].map(selector =>
+    input('out').querySelectorAll(selector).length), [2, 3, 3]);
+  await waitFor(() => app.location.hash.startsWith('#m='));
+  const params = new URLSearchParams(app.location.hash.slice(1));
+  check('Only ABC stored for melody', [await app.unpack(params.get('m')), params.has('a'), params.has('v')],
+    [source, false, false]);
+  const beforeReload = app.document;
+  app.location.reload();
+  await waitFor(() => app.document !== beforeReload && input('out')?.querySelector('.rest'));
+  check('Rest spacing survives reload', input('melody').value, source);
   const abc = 'T:Example\nK:D\n% comment\n' + 'A|ddff|dA|'.repeat(12);
   const custom = chart + '\n% saved';
   for (const data of [app.bytesToB64(new TextEncoder().encode(abc)), await app.pack(abc)]) {
     frame.src = 'index.html?legacy=' + data.length + '#m=' + data + '&s=key&t=0&c=' + await app.pack(custom);
-    await waitFor(() => app.location.search === '?legacy=' + data.length && app.location.hash.startsWith('#v=2&m='));
-    app.location.reload();
+    await waitFor(() => app.location.search === '?legacy=' + data.length && input('melody')?.value === abc && input('out')?.querySelector('.notes') && app.location.hash.endsWith('&t=0'));
     const previous = app.document;
+    app.location.reload();
     await waitFor(() => app.document !== previous && input('out')?.querySelector('.notes'));
-    check('Legacy migration and reload ' + data.length, [input('melody').value, input('chart').value,
+    check('Original ABC link and reload ' + data.length, [input('melody').value, input('chart').value,
       input('spell').value, app.location.hash.endsWith('&t=0')], [abc,custom,'key',true]);
   }
+  // A single G fits at zero as well as several other shifts. Pick a
+  // non-default shift, then import it again to catch stale selections.
+  async function upload(xml) {
+    const files = new app.DataTransfer();
+    files.items.add(new app.File([xml], 'test.mscx'));
+    input('score').files = files.files;
+    input('score').dispatchEvent(new app.Event('change'));
+    await waitFor(() => !input('status').textContent.startsWith('Reading'));
+  }
+  const single = score(note(67));
+  await upload(single);
+  await waitFor(() => !app.location.hash.includes('&t='));
+  input('out').querySelectorAll('tbody tr')[1].click();
+  await waitFor(() => app.location.hash.includes('&t='));
+  const selected = app.location.hash;
+  await upload('<broken');
+  check('Failed import keeps selection', app.location.hash, selected);
+  await upload(single);
+  await waitFor(() => !app.location.hash.includes('&t='));
+  check('Successful import selects easiest without t=', input('out').querySelector('tbody tr').getAttribute('aria-selected'), 'true');
   log('All tests passed');
 }
 frame.addEventListener('load', () => run().catch(error => log('FAIL ' + error)), {once:true});

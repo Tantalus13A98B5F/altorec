@@ -77,13 +77,21 @@ function normalizeMelody({ version = 2, key, bars }) {
 
 // A rest occupies an otherwise empty measure so adjacent pipes never
 // collapse into a double bar when the generated ABC is edited.
-function melodyToABC({ key, bars }) {
+function melodyToABC({ key, bars }, rests = []) {
   const { fifths, minor } = parseKey(key);
   const events = [];
   bars.forEach((bar, i) => {
     if (i) events.push({ type: 'bar', text: i % 8 ? '|' : '|\n' });
-    if (!bar.length) events.push({ type: 'text', text: 'z' });
-    for (const midi of bar) events.push({ type: 'note', midi });
+    const offsets = rests[i] || [];
+    if (!bar.length && !offsets.length) events.push({ type: 'text', text: 'z' });
+    let rest = 0;
+    for (let j = 0; j <= bar.length; j++) {
+      while (offsets[rest] === j) {
+        events.push({ type: 'text', text: 'z' });
+        rest++;
+      }
+      if (j < bar.length) events.push({ type: 'note', midi: bar[j] });
+    }
   });
   return render(events, 0, fifths, minor).replace(/^K:.*/, 'K:' + key);
 }
@@ -174,7 +182,13 @@ function parseABC(source, layout = {}) {
         continue;
       }
 
-      if (ch === 'z' || ch === 'Z') lastMeasure = bar;
+      if (ch === 'z' || ch === 'Z') {
+        lastMeasure = bar;
+        events.push({ type: 'rest', text: ch, bar, nl: pendingBreak, pre: pendingText });
+        pendingSpace = pendingBreak = false;
+        pendingText = [];
+        continue;
+      }
       let alter = null;
       while ('^_='.includes(line[i])) {
         if (line[i] === '=') alter = 0;
@@ -211,7 +225,7 @@ function parseABC(source, layout = {}) {
 
   // Formatting, comments and key-change events belong to the editor only.
   const notes = events.filter((e) => e.type === 'note');
-  Object.assign(layout, { title, events, notes });
+  Object.assign(layout, { title, events });
   const bars = Array.from({ length: Math.max(bar - 1, lastMeasure, notes.at(-1)?.bar || 0) }, () => []);
   for (const note of notes) bars[note.bar - 1].push(note.midi);
   return normalizeMelody({ key: keyCode(baseKey || key), bars });
@@ -231,7 +245,7 @@ function render(events, shift, keyFifths, minor, title) {
   let barAcc = {};
   for (const e of events) {
     if (e.type === 'ws') { out += e.ch; continue; }
-    if (e.type === 'text') { out += e.text; continue; }
+    if (e.type === 'text' || e.type === 'rest') { out += e.text; continue; }
     if (e.type === 'bar') { out += e.text; barAcc = {}; continue; }
     // A key change moves the same distance along the line of fifths that the
     // header key moved, so the tune's internal relationships survive the shift.

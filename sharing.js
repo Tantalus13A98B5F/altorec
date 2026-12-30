@@ -46,19 +46,3 @@ async function unpack(t) {
   if (t[0] === '~') return new TextDecoder().decode(await inflate(b64ToBytes(t.slice(1))));
   return new TextDecoder().decode(b64ToBytes(t));
 }
-
-function serializeMelody(melody) {
-  return pack(JSON.stringify(normalizeMelody(melody)));
-}
-
-async function deserializeMelody(data) {
-  const melody = JSON.parse(await unpack(data));
-  if (melody?.version !== 2) throw new Error('Unsupported melody version.');
-  return normalizeMelody(melody);
-}
-
-// The first draw writes the normalized melody back as v2.
-async function migrateLegacyURL(data) {
-  const source = await unpack(data);
-  return { source, melody: parseABC(source) };
-}

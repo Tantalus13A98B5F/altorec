@@ -67,9 +67,13 @@ function parseMSCX(xml, metadata = {}) {
 
   let key = 'C', tiedPitch = null;
   const bars = [];
+  // Rest offsets are for layout only, never inputs to the optimizer.
+  metadata.rests = [];
   for (const measure of staff.querySelectorAll(':scope > Measure')) {
     const bar = [];
     const number = bars.push(bar);
+    const rests = [];
+    metadata.rests.push(rests);
     const voices = measure.querySelectorAll(':scope > voice');
     if (!voices.length) throw new Error('Expected MuseScore 3/4 voices in measure ' + number + '.');
     for (const signature of measure.querySelectorAll('KeySig')) {
@@ -83,6 +87,7 @@ function parseMSCX(xml, metadata = {}) {
       for (const chord of voice.querySelectorAll(':scope > Chord, :scope > Rest')) {
         if (chord.tagName === 'Rest') {
           if (tiedPitch !== null) throw new Error('Tie interrupted by a rest in measure ' + number + '.');
+          rests.push(bar.length);
           continue;
         }
         const notes = chord.querySelectorAll(':scope > Note');

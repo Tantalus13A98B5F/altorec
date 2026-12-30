@@ -121,6 +121,8 @@
   .cell { display: flex; flex-direction: column; align-items: center; gap: 2px; }
   .cell:hover { background: var(--panel); border-radius: 2px; }
   .cell .nm { font-size: 11.5px; }
+  .rest { flex: 0 0 2px; } /* plus the 7px cell gap = one extra space */
+  .rest:only-child { flex-basis: 28px; }
   .cell.sp { margin-left: 9px; }
   .cmt { font-size: 12px; color: var(--ink-soft); font-style: italic; padding: 2px 0; }
   .legend { display: flex; gap: 12px; font-size: 10.5px; color: var(--ink-soft); margin: 14px 0 0; flex-wrap: wrap; }
@@ -547,6 +549,7 @@ function holeRow(f) {
 /* ---------------------------------------------------------------- the app */
 
 const $ = (id) => document.getElementById(id);
+// Only explicit choices belong in t=; the automatic best fit is derived.
 let selectedShift = null;
 // The melody the page ships with; a pristine visit stays fragment-free.
 const DEFAULT_MELODY = $('melody').value;
@@ -556,21 +559,14 @@ async function loadState() {
   if (q.has('c')) $('chart').value = await unpack(q.get('c'));
   if (q.has('s')) $('spell').value = q.get('s');
   if (q.has('t') && Number.isInteger(Number(q.get('t')))) selectedShift = Number(q.get('t'));
-  if (!q.has('m')) return;
-  if (!q.has('v')) {
-    const { source, melody } = await migrateLegacyURL(q.get('m'));
-    setEditor(melody, source);
-    return;
-  }
-  if (q.get('v') !== '2') throw new Error('Unsupported link version.');
-  const melody = await deserializeMelody(q.get('m'));
-  setEditor(melody, q.has('a') ? await unpack(q.get('a')) : undefined);
+  if (q.has('v')) throw new Error('Unsupported link version.');
+  if (q.has('m')) $('melody').value = await unpack(q.get('m'));
 }
 
 // Keep the canonical pitches separate from the editor's presentation events.
 // Validate the editable spelling before replacing a working score.
 let editor;
-function setEditor(melody, source = melodyToABC(melody)) {
+function setEditor(melody, source) {
   const layout = {};
   if (JSON.stringify(parseABC(source, layout)) !== JSON.stringify(melody))
     throw new Error('Melody and editor text disagree.');
@@ -579,15 +575,12 @@ function setEditor(melody, source = melodyToABC(melody)) {
 }
 
 let revision = 0;
-async function saveState(melody, current) {
+async function saveState(current) {
   const source = $('melody').value;
   const chart = $('chart').value;
   const parts = [];
-  if (source !== DEFAULT_MELODY) {
-    parts.push('v=2', 'm=' + await serializeMelody(melody));
-    // Preserve user-authored ABC verbatim, but don't duplicate imported scores.
-    if (source !== melodyToABC(melody)) parts.push('a=' + await pack(source));
-  }
+  // The editable ABC already carries pitches, rests and presentation details.
+  if (source !== DEFAULT_MELODY) parts.push('m=' + await pack(source));
   if (chart.trim() !== DEFAULT_CHART.trim()) parts.push('c=' + await pack(chart));
   if (current !== revision) return;
   if ($('spell').value !== 'c') parts.push('s=' + $('spell').value);
@@ -610,7 +603,7 @@ function draw() {
       const layout = {};
       editor = { source, melody: parseABC(source, layout), layout };
     }
-    saveState(editor.melody, current);
+    saveState(current);
     a = analyse(editor.melody, $('chart').value, CONFIG.absoluteHighest);
   } catch (e) {
     const box = document.createElement('div');
@@ -645,9 +638,7 @@ function draw() {
     return;
   }
 
-  if (selectedShift === null || !a.feasible.some((r) => r.shift === selectedShift)) {
-    selectedShift = a.feasible[0].shift;
-  }
+  const chosen = a.feasible.find((r) => r.shift === selectedShift) || a.feasible[0];
 
   const h2 = document.createElement('h2');
   h2.textContent = a.feasible.length + ' transpositions fit \u00b7 easiest first';
@@ -672,7 +663,7 @@ function draw() {
     if (r.counts.aboveComfort) tags.push(r.counts.aboveComfort + ' high');
     const tr = document.createElement('tr');
     tr.tabIndex = 0;
-    tr.setAttribute('aria-selected', r.shift === selectedShift);
+    tr.setAttribute('aria-selected', r === chosen);
     tr.innerHTML = '<td class="num"></td><td></td><td></td><td class="num"></td><td class="tag"></td>';
     tr.children[0].textContent = (r.shift > 0 ? '+' : '') + r.shift;
     tr.children[1].textContent = keyName(nf, km);
@@ -686,7 +677,7 @@ function draw() {
   });
   out.appendChild(table);
 
-  const r = a.feasible.find((x) => x.shift === selectedShift);
+  const r = chosen;
   const trueKey = transposeKey(kf, r.shift);
   document.title = (layout.title || 'Untitled') + ' (' + keyName(trueKey, km) + ', ' + a.notes.length + ' notes)';
   const spellC = $('spell').value === 'c';
@@ -710,9 +701,11 @@ function draw() {
   let bar = null, line = null, cells = null;
   const newLine = () => { line = document.createElement('div'); line.className = 'line'; list.appendChild(line); bar = null; };
   newLine();
-  r.perNote.forEach((pn, i) => {
-    const { nl, pre, sp } = layout.notes[i];
-    if (nl && i > 0) newLine();
+  let noteIndex = 0;
+  layout.events.forEach(event => {
+    if (event.type !== 'note' && event.type !== 'rest') return;
+    const { nl, pre, sp } = event;
+    if (nl && line.childElementCount) newLine();
     (pre || []).forEach((text) => {
       const c = document.createElement('div');
       c.className = 'cmt';
@@ -720,8 +713,8 @@ function draw() {
       list.appendChild(c);
       newLine();
     });
-    if (pn.bar !== bar) {
-      bar = pn.bar;
+    if (event.bar !== bar) {
+      bar = event.bar;
       const b = document.createElement('div');
       b.className = 'bar';
       const n = document.createElement('div');
@@ -732,6 +725,14 @@ function draw() {
       b.appendChild(n); b.appendChild(cells);
       line.appendChild(b);
     }
+    if (event.type === 'rest') {
+      const gap = document.createElement('span');
+      gap.className = 'rest';
+      gap.setAttribute('aria-label', 'Rest');
+      cells.appendChild(gap);
+      return;
+    }
+    const pn = r.perNote[noteIndex++];
     const cell = document.createElement('div');
     cell.className = 'cell' + (sp && cells.childElementCount ? ' sp' : '');
     const nm = document.createElement('span');
@@ -780,7 +781,8 @@ $('score').addEventListener('change', async () => {
     const melody = await importScore(file, metadata);
     if (current !== importId) return;
     const header = metadata.title ? 'T:' + metadata.title + '\n' : '';
-    setEditor(melody, header + melodyToABC(melody));
+    setEditor(melody, header + melodyToABC(melody, metadata.rests));
+    selectedShift = null;
     $('status').textContent = 'Imported ' + melody.bars.length + ' measures. Tied notes count once; repeats are not expanded.';
     draw();
   } catch (e) {
