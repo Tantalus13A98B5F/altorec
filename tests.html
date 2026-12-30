@@ -1,0 +1,67 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>AltoRec browser tests</title>
+<pre id="results"></pre>
+<iframe hidden src="index.html"></iframe>
+<script>
+'use strict';
+// Serve this directory over HTTP and open tests.html. No test dependencies.
+const frame = document.querySelector('iframe');
+const log = message => document.querySelector('#results').textContent += message + '\n';
+function check(name, actual, expected) {
+  if (JSON.stringify(actual) !== JSON.stringify(expected))
+    throw new Error(name + ': got ' + JSON.stringify(actual));
+  log('PASS ' + name);
+}
+async function waitFor(test) {
+  for (let i = 0; i < 100; i++) {
+    if (test()) return;
+    await new Promise(resolve => setTimeout(resolve, 30));
+  }
+  throw new Error('Timed out waiting for page state');
+}
+async function run() {
+  const app = frame.contentWindow;
+  const input = id => app.document.getElementById(id);
+  const chart = input('chart').value;
+  const original = app.analyse(app.parseABC(input('melody').value), chart, 91);
+  check('Original ranking', [original.feasible.length, original.feasible[0].total], [17, 146.4]);
+  check('Accidentals, octave and reset', app.parseABC("K:D\n=FFf|Fc'").bars, [[65,65,78],[66,85]]);
+  const note = (pitch, tie = '') => '<Chord><Note><pitch>' + pitch + '</pitch>' + tie + '</Note></Chord>';
+  const score = (...bars) => '<museScore><Score><Staff>' +
+    bars.map(bar => '<Measure><voice>' + bar + '</voice></Measure>').join('') +
+    '</Staff></Score></museScore>';
+  const xml = score('<KeySig><concertKey>-1</concertKey><mode>minor</mode></KeySig>' +
+    note(70, '<Spanner type="Tie"><next><location><measures>1</measures></location></next></Spanner>'),
+    note(70, '<Spanner type="Tie"><prev><location><measures>-1</measures></location></prev></Spanner>'), note(70) + note(82));
+  const melody = await app.importScore(new File([xml], 'test.mscx'));
+  check('MSCX, minor key, sustained bar and reattack', melody, {version:2,key:'Dm',bars:[[70],[],[70,82]]});
+  const zip = new app.JSZip();
+  zip.file('main.mscx', xml);
+  zip.file('Excerpts/part.mscx', 'ignore');
+  const bytes = await zip.generateAsync({type:'arraybuffer',compression:'DEFLATE'});
+  check('MSCZ main score', await app.parseMSCZ(bytes), melody);
+  check('Editable ABC', app.parseABC(app.melodyToABC(melody)), melody);
+  check('Versioned round trip', await app.deserializeMelody(await app.serializeMelody(melody)), melody);
+  for (const [bad, pattern] of [['<broken', /Invalid/], [score(''), /No notes/],
+      [score(note(128)), /MIDI/], [score(note(60) + '</voice><voice>' + note(61)), /voices/],
+      [score('<Chord><Note/><Note/></Chord>'), /chord/]]) {
+    let message = '';
+    try { app.parseMSCX(bad); } catch (error) { message = error.message; }
+    check('Reject ' + pattern, pattern.test(message), true);
+  }
+  const abc = 'T:Example\nK:D\n% comment\n' + 'A|ddff|dA|'.repeat(12);
+  const custom = chart + '\n% saved';
+  for (const data of [app.bytesToB64(new TextEncoder().encode(abc)), await app.pack(abc)]) {
+    frame.src = 'index.html?legacy=' + data.length + '#m=' + data + '&s=key&t=0&c=' + await app.pack(custom);
+    await waitFor(() => app.location.search === '?legacy=' + data.length && app.location.hash.startsWith('#v=2&m='));
+    app.location.reload();
+    const previous = app.document;
+    await waitFor(() => app.document !== previous && input('out')?.querySelector('.notes'));
+    check('Legacy migration and reload ' + data.length, [input('melody').value, input('chart').value,
+      input('spell').value, app.location.hash.endsWith('&t=0')], [abc,custom,'key',true]);
+  }
+  log('All tests passed');
+}
+frame.addEventListener('load', () => run().catch(error => log('FAIL ' + error)), {once:true});
+</script>
