@@ -37,10 +37,18 @@ async function run() {
   const melody = await app.importScore(new File([xml], 'test.mscx'));
   check('MSCX, minor key, sustained bar and reattack', melody, {version:2,key:'Dm',bars:[[70],[],[70,82]]});
   const zip = new app.JSZip();
-  zip.file('main.mscx', xml);
+  const titled = xml.replace('<Staff>', '<metaTag name="workTitle">Other</metaTag>' +
+    '<Staff><VBox><Text><style>Title</style><text>First\n<b>Movement</b></text></Text></VBox>');
+  zip.file('main.mscx', titled);
   zip.file('Excerpts/part.mscx', 'ignore');
   const bytes = await zip.generateAsync({type:'arraybuffer',compression:'DEFLATE'});
-  check('MSCZ main score', await app.parseMSCZ(bytes), melody);
+  const metadata = {};
+  check('MSCZ main score', await app.parseMSCZ(bytes, metadata), melody);
+  check('Printed title wins and stays on one line', metadata.title, 'First Movement');
+  app.parseMSCX(xml.replace('<Staff>', '<metaTag name="workTitle">Fallback</metaTag><Staff>'), metadata);
+  check('Metadata title fallback', metadata.title, 'Fallback');
+  app.parseMSCX(xml, metadata);
+  check('No title', metadata.title, '');
   check('Editable ABC', app.parseABC(app.melodyToABC(melody)), melody);
   check('Versioned round trip', await app.deserializeMelody(await app.serializeMelody(melody)), melody);
   for (const [bad, pattern] of [['<broken', /Invalid/], [score(''), /No notes/],

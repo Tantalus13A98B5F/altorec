@@ -1,12 +1,12 @@
 'use strict';
 
-async function importScore(file) {
-  if (/\.mscz$/i.test(file.name)) return parseMSCZ(await file.arrayBuffer());
-  if (/\.mscx$/i.test(file.name)) return parseMSCX(await file.text());
+async function importScore(file, metadata) {
+  if (/\.mscz$/i.test(file.name)) return parseMSCZ(await file.arrayBuffer(), metadata);
+  if (/\.mscx$/i.test(file.name)) return parseMSCX(await file.text(), metadata);
   throw new Error('Choose an .mscx or .mscz file.');
 }
 
-async function parseMSCZ(bytes) {
+async function parseMSCZ(bytes, metadata) {
   let zip;
   try { zip = await JSZip.loadAsync(bytes); }
   catch { throw new Error('Invalid or damaged MuseScore archive.'); }
@@ -16,7 +16,7 @@ async function parseMSCZ(bytes) {
   let xml;
   try { xml = await scores[0].async('string'); }
   catch { throw new Error('Cannot decompress the main score.'); }
-  return parseMSCX(xml);
+  return parseMSCX(xml, metadata);
 }
 
 function readSignature(signature) {
@@ -28,7 +28,23 @@ function readSignature(signature) {
   return keyCode({ fifths: Number(value), minor: mode === 'minor' });
 }
 
-function parseMSCX(xml) {
+// Printed titles can differ from MuseScore's default document metadata.
+// Keep them on one line so imported text cannot introduce extra ABC fields.
+function scoreTitle(score) {
+  const clean = node => (node?.textContent || '').replace(/\s+/g, ' ').trim();
+  for (const block of score.querySelectorAll(':scope > Staff > VBox > Text')) {
+    if (clean(block.querySelector('style')).toLowerCase() !== 'title') continue;
+    const title = clean(block.querySelector('text'));
+    if (title) return title;
+  }
+  for (const name of ['workTitle', 'movementTitle']) {
+    const title = clean(score.querySelector(':scope > metaTag[name="' + name + '"]'));
+    if (title && !/^untitled( score)?$/i.test(title)) return title;
+  }
+  return '';
+}
+
+function parseMSCX(xml, metadata = {}) {
   const doc = new DOMParser().parseFromString(xml, 'application/xml');
   const score = doc.querySelector('museScore > Score');
   if (doc.querySelector('parsererror') || doc.documentElement.tagName !== 'museScore' || !score)
@@ -89,5 +105,6 @@ function parseMSCX(xml) {
     });
   }
   if (tiedPitch !== null) throw new Error('Unfinished tie at the end of the score.');
+  metadata.title = scoreTitle(score);
   return normalizeMelody({ key, bars });
 }

@@ -776,9 +776,11 @@ $('score').addEventListener('change', async () => {
   const current = ++importId;
   $('status').textContent = 'Reading score locally…';
   try {
-    const melody = await importScore(file);
+    const metadata = {};
+    const melody = await importScore(file, metadata);
     if (current !== importId) return;
-    setEditor(melody);
+    const header = metadata.title ? 'T:' + metadata.title + '\n' : '';
+    setEditor(melody, header + melodyToABC(melody));
     $('status').textContent = 'Imported ' + melody.bars.length + ' measures. Tied notes count once; repeats are not expanded.';
     draw();
   } catch (e) {
