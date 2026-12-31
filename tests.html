@@ -57,6 +57,13 @@ async function run() {
     try { app.parseMSCX(bad); } catch (error) { message = error.message; }
     check('Reject ' + pattern, pattern.test(message), true);
   }
+  const breaks = (counts, width, rests = []) => Array.from(app.importLineBreaks(
+    counts.map(n => Array(n).fill(69)), rests, width));
+  check('Balance last row', breaks([4,4,4,4], 460), [2]);
+  check('Dense measures need more rows', breaks([8,8,8,8], 460), [1,2,3]);
+  check('Sparse measures can exceed eight per row', breaks(Array(10).fill(1), 800), []);
+  check('Rest gaps count toward width', breaks([4,4], 305, [[1],[]]), [1]);
+  check('Oversized measure stays intact', breaks([1,20,1], 300), [1,2]);
   const rested = app.parseMSCX(score(note(69) + '<Rest/>' + note(71), '<Rest/>', note(72)), metadata);
   const source = app.melodyToABC(rested, metadata.rests);
   check('Imported rests', source, 'K:C\nAzB|z|c');

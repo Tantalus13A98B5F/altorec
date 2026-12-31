@@ -77,11 +77,11 @@ function normalizeMelody({ version = 2, key, bars }) {
 
 // A rest occupies an otherwise empty measure so adjacent pipes never
 // collapse into a double bar when the generated ABC is edited.
-function melodyToABC({ key, bars }, rests = []) {
+function melodyToABC({ key, bars }, rests = [], breaks = new Set()) {
   const { fifths, minor } = parseKey(key);
   const events = [];
   bars.forEach((bar, i) => {
-    if (i) events.push({ type: 'bar', text: i % 8 ? '|' : '|\n' });
+    if (i) events.push({ type: 'bar', text: breaks.has(i) ? '|\n' : '|' });
     const offsets = rests[i] || [];
     if (!bar.length && !offsets.length) events.push({ type: 'text', text: 'z' });
     let rest = 0;

@@ -769,6 +769,34 @@ function draw() {
   out.appendChild(note);
 }
 
+// Estimate the width of the fingering sheet, not the ABC characters.
+// Match .cells (28px diagram, 7px gap), .rest, .bar and .line above.
+function importLineBreaks(bars, rests, width) {
+  const widths = bars.map((bar, i) => {
+    const cells = 35 * bar.length + 9 * (rests[i]?.length || 0) - 7;
+    return 10 + Math.max(48, cells); // leave room for the bar number
+  });
+
+  // Among layouts with the fewest rows, minimize squared unused space,
+  // including the last row. A single oversized measure stays on its own.
+  const best = [];
+  best[bars.length] = { rows: 0, cost: 0 };
+  for (let i = bars.length - 1; i >= 0; i--) {
+    let used = 0;
+    for (let j = i; j < bars.length; j++) {
+      used += widths[j] + (j === i ? 0 : 14);
+      if (used > width && j !== i) break;
+      const rows = 1 + best[j + 1].rows;
+      const cost = (width - used) ** 2 + best[j + 1].cost;
+      if (!best[i] || rows < best[i].rows || (rows === best[i].rows && cost <= best[i].cost))
+        best[i] = { rows, cost, next: j + 1 };
+    }
+  }
+  const breaks = new Set();
+  for (let i = best[0].next; i < bars.length; i = best[i].next) breaks.add(i);
+  return breaks;
+}
+
 let importId = 0;
 $('score').addEventListener('change', async () => {
   const file = $('score').files[0];
@@ -781,7 +809,8 @@ $('score').addEventListener('change', async () => {
     const melody = await importScore(file, metadata);
     if (current !== importId) return;
     const header = metadata.title ? 'T:' + metadata.title + '\n' : '';
-    setEditor(melody, header + melodyToABC(melody, metadata.rests));
+    const breaks = importLineBreaks(melody.bars, metadata.rests, $('out').clientWidth || 1136);
+    setEditor(melody, header + melodyToABC(melody, metadata.rests, breaks));
     selectedShift = null;
     $('status').textContent = 'Imported ' + melody.bars.length + ' measures. Tied notes count once; repeats are not expanded.';
     draw();
